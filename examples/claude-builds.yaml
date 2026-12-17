@@ -1,0 +1,46 @@
+# Paired with catalog commit fb03460f8973a4a0c0a9eefd4215355b6f7083ce.
+# Checksums from https://downloads.claude.ai/claude-code-releases/2.1.351/manifest.json
+requires:
+  VERSION: 2.1.351
+  CLIPBOARD_BRIDGE_VERSION: v0.3.1
+  CLIPBOARD_BRIDGE_COMMIT_SHA: 9e01c53be7f888af21280b655921d5a674049993
+replacements:
+  - name: install-claude-code
+    expect:
+      - /home/agent/.local/share/claude/versions/${VERSION}
+      - /home/agent/.local/bin/claude
+    contents:
+      files:
+        - platforms: [linux/amd64]
+          url: https://downloads.claude.ai/claude-code-releases/${VERSION}/linux-x64/claude
+          checksum: sha256:cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850
+          path: /home/agent/.local/share/claude/versions/${VERSION}
+          mode: "0755"
+          uid: 1000
+          gid: 1000
+        - platforms: [linux/arm64]
+          url: https://downloads.claude.ai/claude-code-releases/${VERSION}/linux-arm64/claude
+          checksum: sha256:32892dd1415644a5d5ddf9ff3ff0a362ae8f33d93f35a6bbd01abbe520e3b8d9
+          path: /home/agent/.local/share/claude/versions/${VERSION}
+          mode: "0755"
+          uid: 1000
+          gid: 1000
+    paths:
+      - {type: directory, path: /home/agent/.local/bin, mode: "0755", uid: 1000, gid: 1000}
+      - {type: directory, path: /home/agent/.local/share/claude, mode: "0755", uid: 1000, gid: 1000}
+      - {type: directory, path: /home/agent/.local/share/claude/versions, mode: "0755", uid: 1000, gid: 1000}
+      - type: symlink
+        path: /home/agent/.local/bin/claude
+        source: /home/agent/.local/share/claude/versions/${VERSION}
+        uid: 1000
+        gid: 1000
+  - name: clipboard-bridge
+    contents:
+      artifacts:
+        - name: docker.io/sbx/claude@sha256:6991b895f412f5cdbbf061f996a85739d264b02dcc2dab6715fa3819d0810e2f
+          includes:
+            - usr/local/bin/clipboard-bridge
+            - opt/docker/sbom/clipboard-bridge/**
+  - name: ld.so.cache
+    ld-so-cache:
+      require: [libc.so.6, libstdc++.so.6]

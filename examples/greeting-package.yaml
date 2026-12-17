@@ -1,0 +1,12 @@
+package:
+  name: dhio-greeting
+  version: "1.0.0-1"
+  maintainer: Example Maintainer <maintainer@example.org>
+  description: A small file for testing local package installation
+platforms: [linux/amd64, linux/arm64]
+paths:
+  - type: file
+    path: /usr/share/dhio/greeting.txt
+    mode: "0644"
+    content: |
+      Hello from dhio ${VERSION} on ${target.arch}.

@@ -1,0 +1,65 @@
+# The Go worker is pinned separately from the two output platforms.
+package:
+  name: clipboard-bridge
+  version: "0.3.1-1"
+  maintainer: Local Builder <builder@example.org>
+  description: Clipboard bridge for Docker Sandbox Kits
+  license: MIT
+platforms: [linux/amd64, linux/arm64]
+worker:
+  image: docker.io/library/golang@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+  platform: linux/amd64
+contents:
+  builds:
+    - name: clipboard-bridge
+      work-dir: /work/src
+      contents:
+        files:
+          - url: https://codeload.github.com/docker/clipboardbridge/tar.gz/9e01c53be7f888af21280b655921d5a674049993
+            checksum: sha256:f62f7a0731a16147461e9b595d10b5622b465c742d0148e6ef0c536b5cfeb28a
+            path: /work/bridge.tar.gz
+          - url: https://proxy.golang.org/github.com/stretchr/testify/@v/v1.12.1.info
+            checksum: sha256:614b1855bd69ff2e0b32149e4786be96849b9dcbc821d272ad57d61ff4ff044e
+            path: /work/proxy/github.com/stretchr/testify/@v/v1.12.1.info
+          - url: https://proxy.golang.org/github.com/stretchr/testify/@v/v1.12.1.mod
+            checksum: sha256:a6aa921ea6dedc1cbb384d3c1b79c58b6e5d6ce26d13b786ec60a99809ae1daa
+            path: /work/proxy/github.com/stretchr/testify/@v/v1.12.1.mod
+          - url: https://proxy.golang.org/github.com/stretchr/testify/@v/v1.12.1.zip
+            checksum: sha256:6874ed1c4b0b7e9feb27989b16c179b36590020633436ae260cefc5f5565589f
+            path: /work/proxy/github.com/stretchr/testify/@v/v1.12.1.zip
+          - url: https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.5.info
+            checksum: sha256:cf5dd2de55f182478184ab6923cc1ad6d06e636e6e0341fe519ea3514e68caf5
+            path: /work/proxy/go.yaml.in/yaml/v3/@v/v3.0.5.info
+          - url: https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.5.mod
+            checksum: sha256:4bf9de8891d4d71507d92568022f8241fb828d8d0a6c9204c130bf030f3e3b2f
+            path: /work/proxy/go.yaml.in/yaml/v3/@v/v3.0.5.mod
+          - url: https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.5.zip
+            checksum: sha256:f2d70caa35f66283aec58b889af8c5f07c374c5934be27a738c1215263e19205
+            path: /work/proxy/go.yaml.in/yaml/v3/@v/v3.0.5.zip
+          - url: https://proxy.golang.org/golang.org/x/sys/@v/v0.47.0.info
+            checksum: sha256:2f567627966f180616deee8874e9547fe34b2271f17ce14901979890510fc959
+            path: /work/proxy/golang.org/x/sys/@v/v0.47.0.info
+          - url: https://proxy.golang.org/golang.org/x/sys/@v/v0.47.0.mod
+            checksum: sha256:57f4393ea18d5446a12363b35c23a616d843fa1669c7121a70a2bc3a9677d665
+            path: /work/proxy/golang.org/x/sys/@v/v0.47.0.mod
+          - url: https://proxy.golang.org/golang.org/x/sys/@v/v0.47.0.zip
+            checksum: sha256:cdac013ddced0262926ec29ffcda645da39670e61c7e5b761e572b6b1809bb1b
+            path: /work/proxy/golang.org/x/sys/@v/v0.47.0.zip
+      pipeline:
+        - name: unpack source
+          runs: tar -xzf /work/bridge.tar.gz --strip-components=1
+        # This revision already declares golang.org/x/sys v0.47.0.
+        - uses: go/hermetic@v1
+        - name: unit tests on the worker platform
+          runs: go test -mod=readonly ./...
+        - uses: go/build@v1
+          with:
+            packages: ./cmd/clipboard-bridge
+            ldflags: ["-s -w", "-X main.version=v0.3.1"]
+            output: /work/out/clipboard-bridge
+      outputs:
+        - source: /work/out/clipboard-bridge
+          target: /usr/local/bin/clipboard-bridge
+          mode: "0755"
+          uid: 0
+          gid: 0

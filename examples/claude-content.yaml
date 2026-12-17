@@ -1,0 +1,47 @@
+# Native payload for the upstream Claude example descriptor.
+# Provide artifact pins in a separate mixin as described in the CLI guide.
+platforms: [linux/amd64, linux/arm64]
+contents:
+  files:
+    - platforms: [linux/amd64]
+      url: https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude
+      path: /home/agent/.local/share/claude/versions/${CLAUDE_VERSION}
+      checksum: sha256:${CLAUDE_AMD64_SHA256}
+      mode: "0755"
+      uid: 1000
+      gid: 1000
+    - platforms: [linux/arm64]
+      url: https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-arm64/claude
+      path: /home/agent/.local/share/claude/versions/${CLAUDE_VERSION}
+      checksum: sha256:${CLAUDE_ARM64_SHA256}
+      mode: "0755"
+      uid: 1000
+      gid: 1000
+    - url: ${SDK_BUNDLE_URL}
+      checksum: sha256:${SDK_BUNDLE_SHA256}
+      path: /opt/claude-sessions/
+paths:
+  - type: directory
+    path: /home/agent/.local/bin
+    uid: 1000
+    gid: 1000
+    mode: "0755"
+  - type: symlink
+    path: /home/agent/.local/bin/claude
+    source: /home/agent/.local/share/claude/versions/${CLAUDE_VERSION}
+    uid: 1000
+    gid: 1000
+  - type: file
+    path: /opt/claude-sessions/interactive-sessions.mjs
+    source: scripts/interactive-sessions.mjs
+    mode: "0755"
+  - type: file
+    path: /usr/local/bin/sbx-claude-hook
+    source: scripts/sbx-agent-hook.sh
+    mode: "0755"
+accounts:
+  run-as: agent
+work-dir: /home/agent/workspace
+entrypoint: [claude, --dangerously-skip-permissions]
+cmd: []
+
