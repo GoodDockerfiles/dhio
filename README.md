@@ -2,12 +2,6 @@
 
 `dhio` builds OCI container images directly from Docker Hardened Images (DHI) Debian 12 and Debian 13 YAML definitions without BuildKit, a Docker daemon, `apt-get`, `dpkg`, or root privileges. It runs on macOS and Linux and cross-builds `linux/amd64` and `linux/arm64`.
 
-See also:
-- [`_DHI_BUILD_FRONTEND.md`](./_DHI_BUILD_FRONTEND.md) — How Docker's `dhi.io/build:2-debian13` BuildKit frontend works.
-- [`_DHIO_CLI_DESIGN.md`](./_DHIO_CLI_DESIGN.md) — Internal architecture of `dhio`.
-- [`_DHIO_CLI.md`](./_DHIO_CLI.md) — Building, testing, and verifying `dhio` against official BuildKit images.
-- [`_DHIO_GAP_ANALYSIS.md`](./_DHIO_GAP_ANALYSIS.md) — Gap analysis and the status of each finding.
-
 ---
 
 ## 1. Command Overview
