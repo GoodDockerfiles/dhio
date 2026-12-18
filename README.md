@@ -1,459 +1,164 @@
-# `dhio` CLI Usage Guide
+# dhio
 
-`dhio` builds OCI container images directly from Docker Hardened Images (DHI) Debian 12 and Debian 13 YAML definitions without BuildKit, a Docker daemon, `apt-get`, `dpkg`, or root privileges. It runs on macOS and Linux and cross-builds `linux/amd64` and `linux/arm64`.
+## What is It?
 
----
+`dhio` is like the [`apko`](https://github.com/chainguard-dev/apko) container image builder and the [`melange`](https://github.com/chainguard-dev/melange) APK package builder combined into one. It can also build [Docker Sandbox Kits](https://docs.docker.com/sandboxes/kits/author/).
 
-## 1. Command Overview
+`dhio` takes its name from `apko`, replacing `apk` with `dhi` for Docker Hardened Images. It builds Debian 12 and Debian 13 [DHI Catalog](https://github.com/docker-hardened-images/catalog) definitions into OCI images as a standalone CLI, without BuildKit, a daemon or root. 
 
-```text
-dhio <subcommand> <definition.yaml> [flags]
-```
+Get the current version of `dhio` from the [latest release page](https://github.com/GoodDockerfiles/dhio/releases/latest).
 
-| Subcommand | Description |
-|---|---|
-| `dhio package build <recipe.yaml>` | Produce local Debian packages, OCI filesystem artifacts or both. See [package builds](#package-builds). |
-| `dhio inspect <definition.yaml>` | Parse a definition strictly against the catalog schema and print a summary, or (`--expanded`) the fully expanded YAML for one platform (vars, `${VAR}`, `#{ }` expressions, `platforms:`/`if:` filters applied). |
-| `dhio resolve <definition.yaml>` | Run the pure-Go APT dependency solver and print every resolved `.deb` (version, architecture, size, repository) plus any pruned excluded dependencies. |
-| `dhio lock <definition.yaml>` | Resolve the selected platforms, cache verified payloads and save a version 2 JSON lockfile. |
-| `dhio build <definition.yaml>` | Download and verify `.deb` archives, unpack them with Debian usrmerge, apply the frontend's post-extraction steps (dpkg database, trigger symlinks, CA bundle, cleanup), generate the DHI layers, config and SPDX SBOM, and write an OCI layout, a Docker tarball, SBOM files, and/or push to a registry. |
-| `dhio version` | Print the version. |
-| `dhio tarlist <tar>` | Print a normalized listing of a tar, gzip or zstd stream. |
-| `dhio tarlist --merged <status-output> <layer> ...` | Merge layers in order, print a sorted listing with file hashes, and write the final dpkg status file. |
+For more Docker Hardened Image internals read the [DHI Image Guide](DHI_IMAGES.md).
 
-Flags may appear before or after the positional definition. Select a DHI definition, `--base-image REF`, or `--dockerfile PATH` as the content source. A standalone `--kit` can also supply a recipe, a declaration-only mixin or a published set.
-
-### Composing and auditing inputs
-
-| Flag | Behavior |
-|---|---|
-| `--mixin FILE` | Merge a native DHI YAML fragment. |
-| `--mixin-dhictl-customization FILE` | Translate image customizations locally. Ignore remote IDs, destinations and targets. Preserve the name in the `com.docker.dhi.customization` label. No Docker customization API is used. |
-| `--build-replacements FILE` | Replace selected stages in a DHI definition with verified downloads, OCI files, paths, symlinks or a native glibc cache. |
-| `--kit FILE` | Bind a v3 Sandbox Kit descriptor to the result. |
-| `--kit-arg NAME=VALUE` | Bind a declared build argument by its public name. The destination becomes a Dockerfile ARG or native DHI variable. Conflicting native values fail. Create-time arguments remain for the runtime. Build secrets are unsupported. |
-| `inspect --extract-kit DIR` | Write the selected Kit files into a new directory and print their original paths and SHA-256 digests. Use `--image-dir DIR` for local output or `--base-image REF` for a registry. |
-| `inspect --merged` | Print the composed local YAML before defaults, filtering and expansion. |
-| `inspect --inventory --base-image REF` | Audit one platform as JSON. Also accepts `--image-dir DIR` for local output. Registry inspection accepts `--lockfile`, `--cache-dir` and `--offline`. The default platform is the host Linux architecture. |
-| `resolve --plan` | Fetch verified inputs and print a replayable v2 lock as JSON. Use the same platform and resolution options on replay. |
-
-Repeat the two mixin flags individually in the intended order. Merge maps by key. Append packages, repositories, keyrings, files, artifacts, builds, paths, symlinks and ports. Replace explicitly provided command arrays, users, groups and platforms. Native empty command lists clear inherited values. Mixins reject nulls, aliases and unknown fields. Compatibility mode uses a missing user GID equal to its UID and translates `working-directory`, `runs-as` and file `contents`. It enforces the customization schema's nonempty command and environment values. Relative file sources default to the directory of the definition, explicit Dockerfile, Kit, or first mixin in that priority order. Use `--context-dir` for a separate root.
-
-`lock`, `resolve --plan` and `build --write-lockfile` use the same per-platform assembly and validation. The first two discard temporary layers after validation and retain the download cache. Budget build-sized temporary space. Plain `resolve` checks the package selection alone.
-
-- `effects` lists filesystem changes relative to the base, owners of affected paths where recorded, runtime settings, environment names and completed checks. Replay checks these effects when present. Regenerate older locks when changing composition inputs or to capture the new evidence.
-- `packages[].evidence` records the selected Packages index, its SHA-256, the Release payload digest and the signing key fingerprint when verified. The package inventory separates inherited and added packages and reports source versions. A missing download location becomes `NOASSERTION` in SPDX.
-- `advisories` lists the OS, compatibility identifiers and package counts by likely advisory feed. A package without verified origin stays `unknown`. Coverage stays `unverified` because dhio does not run a scanner.
-- Kit plans include hashes of non-secret build arguments, the validated published descriptor digest, capabilities and provides. Independent TCK results are separate. Keep secrets out of recipe variables and Kit arguments.
-
-For prebuilt images, overlays cannot rewrite account databases or dpkg records, remove package-owned files, or overwrite package executables. Regular non-executable configuration files below `/etc` may change when the other integrity checks pass. The plan records those changes. Each artifact include must select content. A replacement Kit removes obsolete descriptors while preserving unrelated files, and Kit staging rejects collisions with the image payload.
-
-### Supported content operations
-
-Declarative `contents.builds` stages can export literal file trees from `paths` through `outputs`, with target, ownership and permissions. Outputs must be derivable without executing commands. Other stages require verified files or OCI artifacts. `--skip-builds` allows a partial ordinary image and never enables incomplete Kit publication.
-
-The Dockerfile importer accepts a literal FROM, simple ARG substitution, single-file local COPY, USER, absolute WORKDIR, ENV and LABEL assignments, EXPOSE, STOPSIGNAL and JSON command arrays. WORKDIR creates missing directories. COPY preserves local permission bits and follows the base's actual Debian directory aliases. A new ENTRYPOINT clears an inherited CMD unless the stage supplies its own. The importer recognizes the literal echo redirection and two-stage scratch copy used by Hello and MOTD. It never invokes a shell. A standalone Kit can use an inline build or a companion Dockerfile. Supplying native content disables implicit companion lookup. An explicit recipe must be unambiguous.
-
-### Native builds with a Kit
-
-Always supply `--kit` explicitly. For each declared build argument, dhio checks the explicit `--kit-arg` value, then the corresponding `vars` key named by `buildArg` after mixin merging, then the Kit default. An explicit value must agree with a defined native variable. A required argument with no value fails. Each value must be shared across platforms. Static variable references work, target-dependent expressions do not.
-
-Use [examples/claude-builds.yaml](examples/claude-builds.yaml) with the [pinned catalog pair](_claude_sandbox_kit_image.md#6-build-the-catalog-kit-with-dhio). The upstream Claude example at the end of this guide uses a separate descriptor and SDK.
-
-- `requires` checks the effective native variables against the expected release before fetching inputs.
-- Each `replacements` entry names exactly one `contents.builds` stage. Unknown, ambiguous or repeated names fail. Other stages keep their existing behavior.
-- `contents.files` needs SHA-256 or SHA-512 checksums. `contents.artifacts` needs a SHA-256 digest and explicit `includes`. Native `paths` and `symlinks` use the usual definition context.
-- `expect` adds absolute paths to check. Specify them for root diffs and stages without explicit output targets. The composed `required-outputs` also checks declared targets, modes and numeric owners. Inspecting outputs cannot establish equivalence to an arbitrary script.
-- `ld-so-cache.require` lists shared library names to verify in the generated `/etc/ld.so.cache`. This generator handles standard little-endian glibc libraries on linux/amd64 and linux/arm64. It reads ELF SONAMEs in standard Debian library directories and locations listed in `/etc/ld.so.conf`. It does not create library links or hardware-specific variants.
-
-### Kit files in the image
-
-The directory is `/usr/share/sandbox/kit/<name>/`. A DHI `com.docker.dash.kit` label supplies the name when present. Otherwise dhio uses the Kit YAML filename without its extension.
-
-| File | Contents |
-|---|---|
-| `kit.yaml` | Expanded descriptor, including derived provides, as published in the OCI annotation. |
-| `kit.dockerfile` | Composed DHI YAML for native definitions, including mixins, build replacements and CLI package additions. For a Dockerfile build, the supplied recipe. |
-
-A prebuilt image alone supplies no source recipe. A descriptor-only Kit or set can also have only `kit.yaml`. Keep private values out of recipes, comments, URLs and arguments because staged files are readable inside the published image.
+## How to Build an Image
 
 ```bash
-dhio inspect --image-dir ./claude-kit --platform linux/amd64 --extract-kit ./local-files
-dhio inspect --base-image docker.io/sbx/claude:latest --platform linux/arm64 --inventory
-dhio inspect --base-image docker.io/sbx/claude:latest \
-  --extract-kit ./official-files
+# Build the upstream Python 3.14 runtime for your host architecture and run it
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --output-tar python.tar --tag local/dhi-python:3.14
+docker load -i python.tar && docker run --rm local/dhi-python:3.14 python3 --version
+
+# Prefetch payloads and save a version 2 lockfile for offline replay
+dhio lock examples/docker-hardened-images/python/python-3.14-debian13.yaml -o python-3.14.lock.json
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --lockfile python-3.14.lock.json --offline --output-image-dir ./out
 ```
 
-The last command retrieves the platform matching the host architecture by default. Use `--platform linux/amd64` or `--platform linux/arm64` to choose explicitly. It writes `./official-files/kit.yaml` and, when present, `./official-files/kit.dockerfile`. Replace `:latest` with `@sha256:<digest>` to inspect an exact release.
+The [Python 3.14 examples](USAGE.md#51-build-python-314-on-debian-12-and-debian-13) compare the legacy Debian 12 OCI artifact with the Debian 13 packages.
 
-Inventory includes `kitFiles` with image paths and SHA-256 digests. Extraction requires a single staged descriptor matching the platform annotation, uses fixed filenames and refuses an existing destination. Combine `--inventory` and `--extract-kit` to receive the full JSON report and the files in one operation.
+The default cache now lives under `dhio` in your OS user cache directory. To reuse existing downloads, pass `--cache-dir` with your previous cache path. The CLI and Go package use the new name in local image metadata and lockfile tool identifiers. Local image digests can therefore change even with the same inputs.
 
+Keep a trusted lockfile, the populated cache, local definition and any context files together. Regenerate version 1 locks with `dhio lock`. For catalog-relative file sources, pass `--context-dir /path/to/catalog` on both commands. Use a new or empty layout directory. To replace an existing OCI layout and keep its backup, pass `--replace-layout`.
 
-## Package builds
+## How to Build a Package
+
+The [Package Build Guide](DHI_PACKAGES.md) covers recipe fields, container execution, offline builds, Debian installation, OCI imports and lockfile replay.
+
+This example creates a Debian package and an OCI filesystem artifact for amd64 and arm64. It works offline without a daemon.
 
 ```bash
-dhio package build examples/greeting-package.yaml --output-dir ./greeting --offline
-dhio package build examples/clipboard-bridge.yaml --output-dir ./bridge --runner docker
+dhio package build examples/greeting-package.yaml --offline --output-dir ./greeting
+printf 'image: local/example\ncontents:\n  packages: [dhio-greeting]\n' > greeting-image.yaml
+dhio build greeting-image.yaml --package-dir ./greeting \
+  --debian-fallback=false --offline --output-image-dir ./greeting-image
 ```
 
-| Option | Meaning |
-|---|---|
-| `--output-dir DIR` | Required new directory. It appears after every requested platform succeeds. Existing destinations are refused. |
-| `--format both` | Default. Select `deb` or `oci` to produce only one format. |
-| `--platform` | Repeat or separate with commas. Select from the declared targets. Supports `linux/amd64` and `linux/arm64`. Defaults to recipe platforms or linux/amd64 when omitted from both places. |
-| `--runner docker` or `--runner podman` | Required for `contents.builds`. The container client starts a worker for each stage. Native file packaging has no runtime dependency. |
-| `--cache-dir DIR`, `--offline` | Download verified files into the dhio cache. Offline builds require those bytes and any worker image to be present already. |
-| `--source-date-epoch SECONDS` | Sets archive, image and SBOM timestamps. Defaults to `SOURCE_DATE_EPOCH` or zero. The worker also receives this value. |
-
-### Recipe inputs and execution
-
-[The greeting recipe](examples/greeting-package.yaml) shows the required `package` fields, namely `name`, `version`, `maintainer` and a one-line `description`. Use the optional `license` for an SPDX license expression. List runtime dependency names or simple Debian constraints under `package.depends`, for example `["libc6 (>= 2.36)"]`. These become Debian control metadata. OCI file imports do not resolve those dependencies.
-
-Use `vars`, `platforms`, `paths`, `symlinks` and `contents.files` for the final package filesystem. The package version supplies `${VERSION}`. Relative `paths[].source` files are read from the recipe directory. A download requires a SHA-256 or SHA-512 checksum. Declare executable permissions explicitly.
-
-[The clipboard bridge recipe](examples/clipboard-bridge.yaml) uses a subset of DHI pipeline syntax. It pins the source tarball, Go module files and worker image. Each stage has its own filesystem. Stage inputs belong under `/work` and only explicitly mapped regular files from `outputs` enter the package. Output files default to root ownership and mode `0644`. The maximum combined output per stage is 512 MiB.
-
-| Step | Worker operation |
-|---|---|
-| `runs` | Execute a separate `/bin/sh -eu` command in the stage work directory. Files persist within the stage. Shell variables do not persist between steps. |
-| `go/bump@v3` | Apply `with.deps` through `go mod edit -require` and optionally run `go mod tidy`. |
-| `go/hermetic@v1` | Download and verify modules from the inputs staged as a local Go proxy at `/work/proxy`. |
-| `go/build@v1` | Cross-compile one relative Go package with `with.packages`, `with.output` and optional `with.ldflags`. Uses `CGO_ENABLED=0`. |
-
-Review recipes and worker images before executing them. The worker uses a read-only root filesystem, a temporary writable `/work`, no host mounts, no network and no Linux capabilities. The host downloads checked inputs before execution. The worker must supply `/bin/sh`, GNU-compatible `tar` and the toolchain. Tests run on `worker.platform`. A shell step receives `TARGETARCH`, `TARGETOS`, `VERSION` and `SOURCE_DATE_EPOCH`. Build tools come from the pinned worker image, separate from runtime dependencies.
-
-This is a dhio package recipe. Stock Docker catalog package recipes may need adaptation. Unsupported fields and pipeline actions fail, including the catalog's `dpkg/source`, `dpkg/patch` and `dpkg/build` operations. This command does not publish a signed APT repository or sign provenance.
-
-### Install local outputs
-
-The CLI prints the same JSON it writes to `packages.json`. The output directory also contains per-platform SPDX 2.3 files, unsigned in-toto statements recording the recipe digest, worker and inputs, and the requested `.deb` files and/or `oci/` directory. The SBOM inventories the payload's regular files. The OCI artifact carries an additional copy of it under `/opt/docker/sbom/<name>/`.
+To compile the Claude Sandbox Kit's clipboard bridge independently, select a Linux worker explicitly.
 
 ```bash
-cat > image.yaml <<'YAML'
-image: local/greeting
-platforms: [linux/amd64, linux/arm64]
-contents:
-  packages: [dhio-greeting=1.0.0-1]
+dhio package build examples/docker-hardened-images/claude/clipboard-bridge.yaml \
+  --runner docker --output-dir ./bridge
+```
+
+The worker runs tests and cross-compiles inside a pinned container with networking disabled. No BuildKit frontend is involved. [Package build options](USAGE.md#package-builds) cover recipe fields, local installation, SBOMs and limitations. The [Claude walkthrough](SANDBOX_KITS.md#build-the-clipboard-bridge-from-source) shows how to replace the dependency on Docker's published Claude image.
+
+## Compose and Extend an Image
+
+The same inputs work on `inspect`, `resolve`, `lock` and `build`. A native fragment can carry files, packages and runtime settings. Order matters when combining it with a local `dhictl customization create` YAML file.
+
+```bash
+cat > app.yaml <<'YAML'
+environment:
+  PYTHONUNBUFFERED: "1"
+work-dir: /app
+paths:
+  - type: file
+    path: /app/main.py
+    content: 'print("Hello from dhio")'
+cmd: [python3, /app/main.py]
 YAML
 
-dhio build image.yaml --package-dir ./greeting --offline \
-  --debian-fallback=false --write-lockfile greeting.lock --output-image-dir ./image
+dhio inspect examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin app.yaml --merged
+dhio inspect examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin-dhictl-customization changes.yaml \
+  --mixin app.yaml --platform linux/amd64 --expanded
+
+# Select an already published base instead of rebuilding its catalog definition.
+base=dhi.io/python:3.14-debian13
+dhio resolve --base-image "$base" --mixin app.yaml --platform linux/amd64 --plan > app.lock
+dhio build --base-image "$base" --mixin app.yaml --platform linux/amd64 \
+  --offline --lockfile app.lock --output-image-dir ./app-image
+dhio inspect --inventory --base-image "$base" --platform linux/amd64 \
+  --offline --lockfile app.lock > base-inventory.json
 ```
 
-`--package-dir` makes local packages available to the resolver. Request them by name. Higher eligible versions still win by default and a local package wins ties. `--prefer-declared` ranks local packages ahead of configured repositories. Keep Debian enabled if upstream runtime dependencies are needed. Archive installation records files in the dpkg database.
+A prebuilt base keeps its layer bytes, OS identity and unspecified runtime settings. The lock records the registry resolution and selected platform manifest. Keep the exact base reference when replaying. Inventory reports the observed OS, dpkg packages, recorded file owners, executables without owners and published Kit metadata when present. An inherited package with unknown origin stays `unknown`. The advisory field is a detection hint. It does not establish scanner database coverage.
 
-For an OCI import, copy the exact `artifact` value from `packages.json` into `contents.artifacts[].name`. It has the form `package://name@sha256:<index digest>`. Supply the same `--package-dir` and choose paths with `includes`. This imports files without registering a Debian package. See the [Claude example](_claude_sandbox_kit_image.md#build-the-clipboard-bridge-from-source).
+`resolve --plan` and `lock` assemble an image in temporary storage and discard it after validation. Allow the same disk space and processing time as a build. Neither command publishes or loads an image. Plain `resolve` is the faster option for checking package selection.
 
-Each directory is an explicit local trust input. Only use directories from trusted producers. SHA-256 checks detect corruption and the image lock records the index digest. Anyone who can replace an unsigned index can also replace its hashes. Keep these directories for image lock replay. A build never starts a worker to regenerate a missing package.
+Check each platform's `effects` for added, modified and removed paths, affected package owners, runtime settings and completed checks. The `advisories` section separates the OS and its compatibility identifiers from counts by package origin. For example, a DHI base can gain a Debian package while its inherited packages remain unattributed. For newly selected packages, `packages[].evidence` records the repository index and signing evidence.
 
-## 2. Common Flags (`build`, `resolve`, `lock`)
+Package additions use the installed database as fixed constraints. For example, put `contents: {packages: [figlet]}` in a native fragment to add Debian figlet to the Python runtime. This requires a supported Debian 13 or Debian-based DHI 13 image with installed dpkg state. Upgrades, removals, account database changes, conflicting files and unmodeled maintainer effects require rebuilding from a definition. Supply additional repositories and trusted keys explicitly.
 
-| Flag | Default | Description |
-|---|---|---|
-| `--platform` | YAML `platforms:` | Target platform(s), repeatable: `linux/amd64`, `linux/arm64`, also `linux/386`, `linux/arm/v7`, `linux/ppc64le`, ... (mapped to dpkg architectures). |
-| `--arch` | | Alias for `--platform` taking a Debian architecture (`amd64`, `arm64`, `i386`, `armhf`, ...). |
-| `--cache-dir` | `<os.UserCacheDir>/dhio` | Persistent cache for APT indexes (`index/`, by-hash), keyrings (`keys/`), SHA-256-verified `.deb` files (`debs/<sha256>.deb`), downloaded files (`files/`), and complete platform artifacts (`oci/images/`). `--cache-dir ""` disables persistent storage for builds. The `lock` command requires a persistent cache. |
-| `--package-dir DIR` | | Add a trusted local package output directory. Repeat for different package names. See [package builds](#package-builds). |
-| `--debian-fallback` | `true` | Include upstream Debian with bundled archive keys. The Debian 12 frontend selects Bookworm and the Debian 13 frontend selects Trixie. The newest version wins across repositories. Equal versions follow parse order, with Debian first. Setting this to `false` disables implicit sources even when the definition lists none. |
-| `--prefer-declared` | `false` | Rank declared repositories in declaration order ahead of Debian, then compare versions. This may select an older package. |
-| `--insecure-skip-verify` | `false` | Skip OpenPGP `InRelease` verification and Release sanity checks (not recommended). |
-| `--ignore-valid-until` | `false` | Accept Release files whose `Valid-Until` has passed. |
-| `--no-https-upgrade` | `false` | Fetch `http://` URLs of `dhi.io` and `deb.debian.org` as written instead of upgrading them to `https://` (the written `dhi.sources` is never changed). |
-| `--offline` | `false` | Use local inputs only. Cannot be combined with `--push`. Pair with `--lockfile` to avoid live APT metadata and resolve mutable or multi-platform artifact references from cache. |
-| `--solver` | `frontend` | The default follows frontend name-based dependencies, skips traversal for exact pins alone, removes exclusions afterwards and reports Debian dependency gaps. `strict` searches alternatives, providers and versions, including dependencies of pins, and enforces constraints and conflicts within a step budget. |
-| `--strict-excludes` | `false` | Fail when a dependency could only be satisfied by `!excluded` packages. The default lets it dangle like the frontend (105 catalog definitions rely on this). |
-| `--strict-deps` | `false` | Fail when the frontend closure has unsatisfied dependencies (unknown packages, version mismatches) or `Conflicts:`/`Breaks:` violations. The default warns, because the frontend builds such images anyway. |
-| `--ignore-conflicts` | `false` | Do not report (`frontend`) or enforce (`strict`) `Conflicts:`/`Breaks:`. |
-| `--context-dir` | local definition directory | Restrict `paths[].source` file reads to these directories, in order. Explicit roots replace the default. Use relative paths to regular files inside the root, including when following symlinks. |
-| `--package-append`, `--repository-append`, `--keyring-append` | | Extra packages, APT source lines, and keyring URLs added to every platform (apko-style). |
-| `--verbose` / `-v` | `false` | Also log dangling-dependency decisions, strict-solver backtracking and each maintainer-script action. |
-| `--quiet` | `false` | Suppress progress output. |
-
----
-
-## 3. Subcommand Reference
-
-### 3.1 `dhio inspect`
+## Publish and Load Image
 
 ```bash
-dhio inspect examples/python-3.14-debian13.yaml
-dhio inspect examples/python-3.14-debian13.yaml --platform linux/arm64 --expanded     # fully expanded YAML
-dhio inspect examples/python-3.14-debian13.yaml --json
+# Push both platforms and load just one into Docker.
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin app.yaml --platform linux/amd64,linux/arm64 \
+  --push registry.example.org/team/app:v1 --load docker \
+  --load-platform linux/arm64 --tag local/app:v1
+
+# Load directly into a different local image store.
+dhio build --base-image "$base" --mixin app.yaml --load podman --tag local/app:v1
+dhio build --base-image "$base" --mixin app.yaml --load containerd \
+  --containerd-namespace default --tag local/app:v1
 ```
 
-Prints name, syntax, image, variant, flavor, output mode, platforms, tags (with `suffix:` applied), run-as user, entrypoint, cmd, ports, repositories, package counts, artifacts, files, paths, and whether the definition is buildable (no `contents.builds`). Unknown YAML keys are rejected with a reference to the catalog schema.
+Registry pushes use the configured credential helpers. Direct loads use local runtime sockets and never start a container. Each requested destination receives the same build result. A delivery failure returns a nonzero exit code and leaves earlier successful destinations intact.
 
-### 3.2 `dhio resolve`
+## Publish and Retrieve SPDX Attestations
 
 ```bash
-dhio resolve examples/python-3.14-debian13.yaml --platform linux/amd64
-dhio resolve examples/python-3.14-debian13.yaml --all-platforms --json
-dhio resolve my.yaml --debian-fallback=false   # strictly from contents.repositories
+repo=registry.example.org/team/python
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --platform linux/amd64,linux/arm64 \
+  --attest-sbom --push "$repo:v1" --sbom-path ./sboms
+
+# Resolve the current tag for one platform.
+dhio attestation sbom "$repo:v1" --platform linux/amd64 > current.spdx.json
+
+# Retrieve the exact subject even if the tag moves.
+digest=sha256:$(jq -r '.subject[0].digest.sha256' ./sboms/*linux-amd64.intoto.json)
+dhio attestation sbom "$repo@$digest" > retrieved.spdx.json
 ```
 
-Additional flags: `--json`, `--all-platforms`.
+Ordinary DHI builds embed SPDX at `/opt/docker/sbom/.spdx.json`. Adding `--attest-sbom` enables package details and wraps each platform's SPDX document in an **unsigned** in-toto statement. The inventory comes from the builder's package and download records. It can miss software installed outside those records, including language dependencies.
 
-### 3.3 `dhio lock`
+With `--push`, dhio publishes the statements as OCI referrers in the destination repository. With `--output-image-dir`, the layout keeps the runnable index under `latest` and includes the referrers separately. Use `--sbom-path` for standalone SPDX and statement files. Docker tarballs and runtime loads alone cannot carry these referrers. Scratch and additive Kit payloads retain their minimal filesystem.
+
+Tags default to Linux on the host architecture. Use `--platform` to select a platform from a tag or index digest. A digest alone is used directly as the subject. Use `--referrer-repo` when a separate repository holds the attestations. Add `--anonymous` to ignore Docker credentials, or `--referrer sha256:…` to select among multiple SPDX statements. Retrieval checks the content digests and subject bindings. It does not authenticate the publisher.
+
+For an official DHI image, use your existing Docker login.
 
 ```bash
-dhio lock examples/python-3.14-debian13.yaml -o python-3.14.lock.json
-dhio build examples/python-3.14-debian13.yaml --lockfile python-3.14.lock.json --offline --output-image-dir ./out
+dhio attestation sbom dhi.io/python:3.14-debian13 --platform linux/amd64 > python.spdx.json
 ```
 
-`lock` prepares each platform using the same plan as `build`. It downloads packages, the archive keyring package when available, `contents.files` and complete OCI artifacts. It pins the selected platform manifest, records package metadata and solver diagnostics, and stores the exact public keyring bytes and destinations. A file with no declared checksum is pinned on first observation. Use `--require-checksums` when creating a lock to reject such files. Declared repositories need verification keys unless you explicitly disable signature checks. Signed indexes require SHA-256. Package SHA-256 remains mandatory even with `--insecure-skip-verify`.
+`dhio` checks the image repository first. If it lacks the requested SBOM or denies access to referrers, `dhio` tries Docker Scout with the same platform digest. An explicit `--referrer-repo` disables that fallback.
 
-**Use a trusted lockfile.** Plan checksums detect accidental changes. Anyone who can replace a lock can also recalculate them. Regenerate older locks with `dhio lock`. Transfer the cache, local definition and any context files along with the lock to another host.
-
-Replay checks the definition, expanded inputs including local file bytes, platform, CLI appends, solver, repository selection and verification settings. Repeat the same input options, including `--skip-builds` for a partial build. You may tighten `--strict-deps` and `--strict-excludes` on replay. Keep the builder version, definition path, timestamp, compression, layering, post-install and metadata flags unchanged to reproduce a digest. `--write-lockfile` saves the exact plan used, even alongside `--lockfile`.
-
-### 3.4 `dhio build`
-
-Choose one or more outputs from `--load`, `--output-image-dir`, `--output-tar`, `--push`, `--sbom-path`, or `--write-lockfile`.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--load STORE` | | Repeat for Docker, Podman or containerd using `docker`, `podman` or `containerd`. Requires a local Unix socket. |
-| `--load-platform PLATFORM` | runtime platform | Select a built platform for local loads. A single built target is used directly. |
-| `--docker-host`, `--docker-context` | local Docker settings | Choose a socket or a local context. |
-| `--podman-host` | local service | Podman API socket. |
-| `--containerd-address`, `--containerd-namespace` | `/run/containerd/containerd.sock`, `default` | Select the containerd socket and namespace. |
-| `--output-image-dir <dir>` | | Atomically publish a multi-platform OCI layout to a new or empty directory. The older `--output-layout` remains an alias. |
-| `--replace-layout` | `false` | Allow atomic exchange of an existing OCI layout where supported on Linux and macOS. The previous layout remains at the printed sibling path. Files, symlinks, unrelated directories and working directory ancestors are refused. |
-| `--frontend-metadata` | `false` | Emulate official attribution and compliance fields for local comparisons only. Incompatible with `--push`. |
-| `--output-tar <file>` | | Ordinary images only. Single-platform Docker-loadable tarball (`docker load -i`). Uses the first built platform. |
-| `--push <ref>` | | Push the OCI Image Index to a registry (Docker credential helpers / `~/.docker/config.json`). |
-| `--attest-sbom` | `false` | Include package details and generate unsigned SPDX in-toto statements per platform. Requires at least one of `--push`, `--output-image-dir` or `--sbom-path`. Incompatible with `--frontend-metadata` and `--skip-builds`. |
-| `--tag <ref>` | `<image>:<first-tag>` | Reference embedded in `--output-tar`. Required for `--load`. |
-| `--compression` | YAML `compression:`, else `gzip` for tar-only builds, else `zstd` | `zstd` (`...tar+zstd`, like official images) or `gzip`. |
-| `--output` | YAML `output:`, else `layered` | `layered` (5 DHI layers plus optional overlays) or `squashed` (one layer). |
-| `--source-date-epoch <unix>` | `$SOURCE_DATE_EPOCH`, else `0` | Timestamp for every tar entry, the OCI `created` field, and the SPDX `created` field. |
-| `--concurrency` | `8` | Concurrent `.deb` downloads per platform. |
-| `--lockfile <file>` | | Build exactly the inputs pinned by `dhio lock`. |
-| `--write-lockfile <file>` | | Also write a lockfile of the inputs that were used. |
-| `--sbom-path <dir>` | | Write `<short>-<os>-<arch>.spdx.json` per platform. |
-| `--require-checksums` | `false` | Require a declared checksum or lockfile digest for each `contents.files` entry. If both are present, both must match. |
-| `--skip-builds` | `false` | Allow missing stage outputs for ordinary images only. Incomplete Kits are refused. |
-| `--skip-postinst` | `false` | Disable the frontend's trigger symlinks (`/bin/sh -> bash`, `awk`, `which`, `cc`) and the `/var/run`, `/var/lock` migration. |
-| `--postinst-extended` | `false` | Also emulate Debian maintainer scripts the frontend does **not** run (`update-alternatives` links and admin files, base-files defaults such as `/etc/profile`, `/etc/shells`, `/etc/localtime`). A more complete Debian system, at the cost of byte parity with official images. |
-| `--strict-file-conflicts` | `false` | Fail when two packages ship different content at one path without `Replaces:`. Default: the later package (in download-URL order) wins with a warning, like the frontend's sequential `dpkg --extract`. |
-| `--sbom-packages` | `false` | List every installed `.deb` (SHA-256, PURL honoring `contents.mappings`) in the image SPDX document. Default: a container-only document like the frontend's; the package inventory lives in `/var/lib/dpkg/status`. |
-| `--sbom-tool <name>` | `dhio` | `Tool:` creator string in SPDX documents (`scripts/verify-image.sh` passes `dhi/build`). |
-
----
-
-### Retrieve a published SBOM
+## Build Sandbox Kits
 
 ```bash
-dhio attestation sbom registry.example.org/team/app:v1 --platform linux/amd64
-
-# Use Docker credentials and automatic discovery.
-dhio attestation sbom dhi.io/python:3.14-debian13 --platform linux/amd64
+examples=examples/sandbox-kit-spec
+dhio build --kit "$examples/shared-cache/shared-cache.yaml" \
+  --platform linux/amd64,linux/arm64 --output-image-dir ./shared-cache
+dhio build --kit "$examples/motd/motd.yaml" --kit-arg greeting=there \
+  --output-image-dir ./motd
+dhio build --kit "$examples/hello/hello.yaml" --kit-arg greeting=there \
+  --platform linux/amd64 --output-image-dir ./hello
 ```
 
-| Image reference | Subject selection |
-|---|---|
-| `repository:tag` | Resolve the tag for `--platform linux/arch[/variant]`. The default is Linux on the host architecture. |
-| `repository@sha256:…` with `--platform` | Select the matching manifest from an index or check the platform of a single image. |
-| `repository@sha256:…` without `--platform` | Use the digest directly as the subject. This also works for a repository that stores only attestations. |
+Use `dhio build image.yaml --kit workload.yaml` or `dhio build --base-image REF --mixin content.yaml --kit workload.yaml` for native content. A declaration-only mixin needs only `--kit`. A set resolves published members and checks dependencies, collisions and configuration before composition. Kits use `--output-image-dir`, `--push` or `--load containerd` to preserve manifest annotations. The layout names its inner index `latest`.
 
-The lookup uses the OCI Referrers API or its fallback tag. It reads registry metadata and the matching statement without pulling image layers. The result on stdout is the SPDX JSON predicate. Use `--referrer sha256:…` to select a specific attestation when several match.
-
-By default dhio looks in the image repository. For `dhi.io` images and the `docker.io/dhi/` namespace, dhio automatically tries Docker Scout if the image repository has no matching SBOM or rejects referrer access. For example, the fallback for `dhi.io/python` is `registry.scout.docker.com/dhi/python`. Both lookups use the same platform digest. An ambiguous match or a failed integrity check stops the lookup. Set `--referrer-repo` to a repository without a tag or digest to use only that repository.
-
-An explicit Docker login for the destination registry takes precedence. For reads from `dhi.io` and `registry.scout.docker.com`, dhio can also use the username and password or personal access token saved by `docker login`. Scout can additionally use a saved `dhi.io` login. Registry bearer tokens stay scoped to their original registry. Credentials for unrelated registries and image pushes follow the existing registry-specific configuration. Access still depends on repository permissions. See [Docker's verification guide](https://docs.docker.com/dhi/how-to/verify/).
-
-`--anonymous` bypasses Docker credentials for both lookups while allowing a standard anonymous bearer token exchange. A token service can return HTTP 200 with an empty list of permissions. The registry can then reject the request with `401 insufficient_scope`. See [Docker's registry authentication reference](https://docs.docker.com/reference/api/registry/auth/).
-
-With `--attest-sbom`, the OCI artifact uses `application/vnd.in-toto+json` and `in-toto.io/predicate-type=https://spdx.dev/Document`. Each statement binds the final platform digest, including any Sandbox Kit layer and annotations. The runnable image index contains only the requested platforms. Enabling package details can change image digests relative to container-only SPDX. Compare against a build with `--sbom-packages` for the same embedded inventory.
-
-The registry receives the image first. If attachment publication or read-back fails, dhio returns an error with the published image index digest. Retry the same reproducible build to complete publication. Registry access needs read and write permissions for publication and read permission for retrieval.
-
-Standalone exports with `--sbom-path DIR --attest-sbom` contain `*.spdx.json` and `*.intoto.json`. These statements are unsigned. The reader checks the manifest and layer hashes and compares both subject digests. It also extracts DSSE payloads without verifying the signatures. Verify publisher identity separately before trusting third-party content.
-
-## 4. What a Build Produces
-
-For a Debian 13 definition, `dhio` emits the same layers as `dhi.io/build:2-debian13`, in the same order (verified against the official `python`, `debian-base`, `access-log-exporter`, `cephcsi` and `couchdb` images):
-
-| Layer | Content |
-|---|---|
-| 0 | The APT skeleton exactly as the frontend ships it: `etc/apt/{apt.conf.d,auth.conf.d,keyrings,preferences.d,sources.list.d,trusted.gpg.d}`, the frontend's six `apt.conf.d` files, its `debian.sources`, the definition's `dhi.sources`, the `debian-archive-keyring` package's `/usr/share/keyrings/*` and `/etc/apt/trusted.gpg.d/*.asc` files (downloaded from the index, pinned in lockfiles), and the DHI keyrings dearmored at their `signed-by` paths |
-| 1 | All `.deb` payloads extracted in sorted download-URL order (usrmerge-canonicalized); the frontend's dpkg database (`var/lib/dpkg/status.d/<pkg>`, `info/<pkg>.{list,md5sums,shlibs}`); `/etc/ssl/certs/ca-certificates.crt` and a headerless `/etc/ca-certificates.conf`; the trigger symlinks (`/bin/sh -> bash`, `awk -> mawk\|gawk`, `which -> which.gnu`, `cc -> gcc`), `/var/run -> /run`, `/var/lock -> /run/lock`; per-package SPDX documents for `contents.mappings` packages; the frontend's cleanup (localized man pages, `usr/share/locale/*`, `usr/share/doc` files except `copyright`, setuid bits except `sudo`) |
-| 2 | `etc/passwd`, `etc/group`, `etc/shadow` in the frontend's format (`root` only with `accounts.root`, `/bin/sh` shells, `nobody` appended, `shadow:x:42:`), home directories with `users[].mode` |
-| optional | One layer per `contents.files` entry, then one per `contents.artifacts` entry, then one per `paths:`/`symlinks:` entry, each recorded as a BuildKit-style diff against the layers beneath: unchanged entries are dropped, an operation that changes nothing yields an empty layer, and parent directories created for a `contents.files` entry take the file's uid/gid |
-| 3 | `var/lib/dpkg/status` (sorted concatenation of `status.d/*` with `Status: install ok installed`) |
-| 4 | `etc/os-release`, `opt/docker/.license.txt`, `opt/docker/def/.def.<short>.yaml` (the definition as the frontend embeds it: re-serialized in the frontend's field order after expanding vars, `${VAR}` and `#{ }` for the platform, `image: dhi/<repo>`, tags longest first, computed annotations) and `opt/docker/sbom/<short>/.spdx.<short>.json` (compact, container-only SPDX 2.3) |
-
-With `output: squashed` or `--output squashed` the builder emits one layer. OCI configuration includes the runtime user, environment, command, entrypoint, working directory, stop signal and exposed ports. Local output retains catalog references, version and chain ID, identifies `dhio` as the builder, and omits Docker authorship and CIS compliance claims. The verifier uses `--frontend-metadata --sbom-tool dhi/build` solely to compare with the frontend.
-
-What the frontend does **not** do, and `dhio` therefore does not do by default: run maintainer scripts. There are no `update-alternatives` links or admin files, no base-files defaults (`/etc/profile`, `/etc/motd`), no `/etc/shells`, no `/etc/localtime`, no `ldconfig` cache, no OpenSSL hash symlinks, no debconf, no `pam-auth-update`. `--postinst-extended` adds a deterministic emulation of the first four groups for people who want a more complete Debian system than the official images provide.
-
-Timestamps and chain IDs differ from official builds. The public catalog also lacks the private `tests:` block embedded by Docker.
-
----
-
-## 5. Examples
-
-### 5.1 Build Python 3.14 on Debian 12 and Debian 13
-
-Both runtime definitions come from the [same DHI catalog revision](https://github.com/docker-hardened-images/catalog/tree/b8975b1e44ff452dcc5f905acdb47d5ce7e0b472/image/python). They pin Python **3.14.11** and support `linux/amd64` and `linux/arm64`. Run these examples from the dhio repository root with the rebuilt `dhio` on your PATH.
-
-| Runtime example | How Python is installed | Interpreter |
-|---|---|---|
-| [Debian 12 (Bookworm), legacy](examples/python-3.14-debian12.yaml) | Debian supplies OS libraries. `contents.artifacts` copies `opt/**` from a digest-pinned `dhi.io/pkg-python` image. | `/opt/python/bin/python3` |
-| [Debian 13 (Trixie), new](examples/python-3.14-debian13.yaml) | `contents.packages` requests versioned Python packages from the DHI APT repository alongside Debian packages. | `/usr/bin/python3` |
-
-The first build needs network access. If the legacy artifact pull requires authentication, sign in with `docker login dhi.io` before retrying. Each tar build defaults to the host architecture. The two commands write distinct tags, archives and lockfiles.
-
-#### Debian 12 with the legacy OCI artifact
+To see what the Kit contains, extract the staged files to a new directory.
 
 ```bash
-dhio build examples/python-3.14-debian12.yaml \
-  --output-tar python-3.14-debian12.tar \
-  --tag local/dhi-python:3.14-debian12 \
-  --write-lockfile python-3.14-debian12.lock.json
+dhio inspect --image-dir ./hello --platform linux/amd64 --extract-kit ./hello-files
+dhio inspect --base-image docker.io/sbx/claude:latest --extract-kit ./claude-files
 ```
 
-#### Debian 13 with native Debian packages
+Every Kit carries its expanded `kit.yaml`. A native DHI recipe or Dockerfile also supplies `kit.dockerfile`. The [catalog Claude walkthrough](SANDBOX_KITS.md#6-build-the-catalog-kit-with-dhio) shows how to use `--build-replacements` for stages that would otherwise need shell commands. Kit build arguments can read matching native DHI variables such as `VERSION`.
 
-```bash
-dhio build examples/python-3.14-debian13.yaml \
-  --output-tar python-3.14-debian13.tar \
-  --tag local/dhi-python:3.14-debian13 \
-  --write-lockfile python-3.14-debian13.lock.json
-```
+Sets containing only mixins remain usable as mixins in another set. Member arguments with environment destinations need concrete values or defaults. Conflicting exports fail. Grouped capability choices remain available to the runtime. When a workload declares a command, dhio checks that its executable is reachable by the image user, including through links and `PATH`. This check never starts the process.
 
-#### Load and compare the two runtimes with Docker
+No BuildKit frontend or sibling checkout is needed to compile or run `dhio`. The [bundled examples](examples/README.md) include both the [standalone Claude Kit](USAGE.md#59-build-the-standalone-claude-sandbox-kit) and the [DHI catalog pair](SANDBOX_KITS.md#6-build-the-catalog-kit-with-dhio).
 
-This optional check prints the interpreter path, Python version and `/etc/os-release` for each image. It uses Python directly so it works without a shell in the image.
+For independent conformance testing, build upstream `cmd/kit-tck` in its own checkout and run `KIT_TCK=/path/to/kit-tck scripts/verify-kits.sh` here. Set `KIT_EXAMPLES` to override the examples directory. Set `CHECK_HELLO=1` to include the DHI workload, optionally with `HELLO_LOCK` and `DHIO_CACHE` for offline replay.
 
-```bash
-for distro in debian12 debian13; do
-  docker load -i "python-3.14-$distro.tar"
-  docker run --rm "local/dhi-python:3.14-$distro" python3 -c \
-    'import sys; print(sys.executable, sys.version.split()[0]); print(open("/etc/os-release").read())'
-done
-```
-
-Expect Python `3.14.11` in both images. The legacy recipe declares `ID=debian` and `VERSION_ID=12`. The newer recipe declares `ID=dhi`, `ID_LIKE=debian` and `VERSION_ID=13`. The legacy Python runtime is tracked separately from the dpkg database. On Debian 13 the Python packages appear in dpkg.
-
-#### Replay a build offline
-
-Keep the lockfile and the cache from the original build. The Debian 12 recipe pins a multi-platform OCI index. Its lockfile identifies the cached Python manifest for the selected architecture. Use the same architecture for replay.
-
-```bash
-for distro in debian12 debian13; do
-  dhio build "examples/python-3.14-$distro.yaml" --offline \
-    --lockfile "python-3.14-$distro.lock.json" \
-    --output-tar "replay-$distro.tar" --tag "local/dhi-python:3.14-$distro"
-  cmp "python-3.14-$distro.tar" "replay-$distro.tar"
-done
-```
-
-### 5.2 Build a `-dev` image and use it like the official one
-
-```bash
-dhio build image/python/debian-13/3.14-dev.yaml --platform linux/amd64 --output-tar dev.tar --tag local/python:3.14-dev --compression gzip
-docker load -i dev.tar
-docker run --rm local/python:3.14-dev sh -c 'awk --version | head -1; which which; apt-get update -qq && apt-get install -y -qq jq && jq --version'
-```
-
-### 5.3 Multi-arch OCI layout with zstd layers, SBOMs and a lockfile
-
-```bash
-for distro in debian12 debian13; do
-  dhio build "examples/python-3.14-$distro.yaml" \
-    --platform linux/amd64,linux/arm64 \
-    --output-image-dir "./out-$distro" --sbom-path "./sbom-$distro" \
-    --write-lockfile "./python-3.14-$distro-multi.lock.json"
-  jq . "./out-$distro/index.json"
-done
-```
-
-### 5.4 Definitions that reference files in the catalog (`paths[].source`)
-
-```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/docker-hardened-images/catalog.git
-(cd catalog && git sparse-checkout set --no-cone '/image/debian-base/debian-13/*')
-dhio build catalog/image/debian-base/debian-13/13-dev.yaml --context-dir catalog --output-tar base-dev.tar
-```
-
-Use `--context-dir catalog` for paths relative to the checkout root. The default context is the directory containing the definition.
-
-### 5.5 Add packages or repositories from the command line
-
-```bash
-dhio build examples/python-3.14-debian13.yaml --package-append libpq5,curl --output-tar out.tar
-dhio resolve examples/python-3.14-debian13.yaml \
-  --repository-append 'deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb trixie main' \
-  --keyring-append https://packages.redis.io/gpg --package-append redis-server
-```
-
-### 5.6 Air-gapped, reproducible rebuilds
-
-```bash
-dhio lock examples/python-3.14-debian13.yaml --cache-dir ./cache -o 3.14.lock.json  # online, once
-dhio build examples/python-3.14-debian13.yaml --cache-dir ./cache --lockfile 3.14.lock.json --offline --output-image-dir ./out
-```
-
-### 5.7 Push directly to a registry
-
-```bash
-dhio build examples/python-3.14-debian13.yaml --platform linux/amd64,linux/arm64 --push ghcr.io/my-org/dhi-python:3.14.11-debian13
-```
-
-### 5.8 Verify against the official image
-
-```bash
-docker login dhi.io
-scripts/verify-image.sh catalog/image/python/debian-13/3.14.yaml     dhi.io/python:3.14.11-debian13     linux/amd64 scripts/probes/python.py
-scripts/verify-image.sh catalog/image/python/debian-13/3.14-dev.yaml dhi.io/python:3.14.11-debian13-dev linux/amd64 scripts/probes/debian-dev.sh
-scripts/verify-image.sh catalog/image/debian-base/debian-13/13-dev.yaml dhi.io/debian-base:trixie-dev linux/amd64 scripts/probes/debian-dev.sh -- --context-dir catalog
-scripts/verify-image.sh catalog/image/access-log-exporter/debian-13/0-dev.yaml dhi.io/access-log-exporter:0-dev linux/amd64 scripts/probes/debian-dev.sh -- --context-dir catalog
-```
-
-```bash
-# A definition with pins, exclusions, two repositories and 19 paths entries (24 layers):
-(cd catalog && git sparse-checkout add '/image/nominatim/*')
-scripts/verify-image.sh catalog/image/nominatim/debian-13/5.3.yaml dhi.io/nominatim:5-debian13 linux/amd64 -- --context-dir catalog
-```
-
-The recorded comparisons matched layer counts, package versions and successful probe output. The embedded definition differed in one path. Use `STRICT=1` and a narrow `ALLOWLIST` of expected paths to enforce filesystem parity. Missing catalog-relative definitions are fetched from GitHub.
-
----
-
-## 6. Troubleshooting
-
-| Issue | Cause & Fix |
-|---|---|
-| `definition declares contents.builds ...` | Supply `--build-replacements` for remaining stages. A partial ordinary image can use `--skip-builds`. |
-| `parse definition yaml (unknown keys are rejected ...)` | A key is not in the catalog schema (`.spec.json`). Fix the typo (e.g. `contents` vs `content` under `paths`). |
-| `paths[N] "...": source file "..." not found` | `paths[].source` is relative to the catalog checkout root. Pass `--context-dir <checkout>`. |
-| `package X not found in index` | Only requested packages are errors (the frontend would silently drop them). Keep `--debian-fallback=true` (default) if `X` is an upstream Debian package not rebuilt in `dhi.io/deb/debian/main`, or check the binary package name in `Packages.gz`. |
-| `warning: unsatisfied dependency (installed anyway, like the frontend): A -> B` | The frontend closure contains `A` but nothing satisfying `B` (unknown package, version mismatch, or `B`'s providers were never followed because `A` is an exact-pinned request). This is what the official image looks like too. `--strict-deps` makes it an error; `--solver strict` searches for a consistent closure. |
-| `warning: conflicting packages (installed anyway, like the frontend): A conflicts with B` | Both packages are in the frontend closure. `--strict-deps` fails, `--ignore-conflicts` silences, `--solver strict` picks another provider or version when one exists. |
-| `... satisfiable only by '!'-excluded packages (strict excludes enabled)` | Drop `--strict-excludes`; the frontend lets such dependencies dangle (and still installs the excluded package's own dependencies). |
-| `unsatisfied dependency of A (v): B (...)` with `--solver strict` | No consistent closure exists (for example `nominatim`: `osm2pgsql` needs `python3`, every provider of which conflicts with the requested `python-3.14`). Use the default solver, which reproduces the official image, or change the package set. |
-| `Release expired: Valid-Until ...` | The repository metadata is stale or replayed. Re-run later, or `--ignore-valid-until` if you understand the risk. |
-| `Release Suite=... does not match requested suite` | A repository served the wrong suite at the requested path (repository-swap protection). |
-| `repository X is signed by <fingerprint>, which is not among contents.keyring` | Add the signing key URL to `contents.keyring` (or `--keyring-append`). |
-| `warning: contents.files[N] ... has no checksum` | The catalog entry is unchecksummed. `dhio lock` records the observed digest; `--require-checksums` makes it an error. |
-| `warning: file conflict: <path> ...` (or the same text as an error) | Two packages ship different content at one path without `Replaces:`. By default the later package wins, as in the frontend; `--strict-file-conflicts` turns it into an error so you can fix the package set. |
-| `docker load` fails with a zstd layer error | Use `--compression gzip` for `--output-tar` (automatic for tar-only builds). |
-| Cross-arch `docker run` fails with `exec format error` | Pass `--platform linux/$(go env GOARCH)` or enable QEMU binfmt. |
-| `offline mode: ... is not in the cache` | Populate the cache with an online `dhio lock`/`build` first. |
-## Native Claude content
-
-[examples/claude-content.yaml](examples/claude-content.yaml) targets the upstream example descriptor and its two local scripts. It preserves the upstream agent entrypoint, which disables interactive permission prompts. Only use it in a suitably isolated sandbox.
-
-Supply a private `pins.yaml` containing a `vars` mapping. Set `CLAUDE_AMD64_SHA256` and `CLAUDE_ARM64_SHA256` to trusted binary digests for the chosen release. Set `SDK_BUNDLE_URL` and `SDK_BUNDLE_SHA256` to a verified platform-independent tar.gz bundle with `node_modules/@anthropic-ai/claude-agent-sdk` and its production dependencies at the archive root. For Claude 2.1.N the example expects SDK 0.3.N with optional native binaries omitted. Use plain hexadecimal SHA-256 values. The SDK bundle must be supplied by its producer. dhio never runs npm.
-
-```bash
-kit=../sandbox-kit-spec/examples/claude
-dhio build --base-image dhi.io/sbx-templates:claude-code-docker \
-  --kit "$kit/claude.yaml" --kit-arg version=2.1.316 \
-  --mixin examples/claude-content.yaml --mixin pins.yaml \
-  --context-dir "$kit" --require-checksums \
-  --write-lockfile claude.lock --output-image-dir ./claude-kit
-```
-
-Checksum verification establishes the supplied bytes. Check the release mapping, SDK version and session behavior before distribution. This example is separate from the catalog Claude definition and descriptor.
+See the [CLI Usage Guide](USAGE.md) for merge rules, supported recipes and runtime endpoints.

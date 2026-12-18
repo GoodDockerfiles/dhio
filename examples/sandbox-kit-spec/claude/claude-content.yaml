@@ -1,5 +1,9 @@
-# Native payload for the upstream Claude example descriptor.
-# Provide artifact pins in a separate mixin as described in the CLI guide.
+# dhio equivalent of the companion Dockerfile's file installation steps.
+# https://downloads.claude.ai/claude-code-releases/2.1.316/manifest.json
+vars:
+  CLAUDE_VERSION: 2.1.316
+  CLAUDE_AMD64_SHA256: fd13c70000fec3f2116dfbcbb6121210b4a29328bf0e46210a59dd594a67d824
+  CLAUDE_ARM64_SHA256: 55cdb8e162d190432696ea54010e0fca2e18d06fa7a7127fd563b9ffd4f22624
 platforms: [linux/amd64, linux/arm64]
 contents:
   files:
@@ -17,10 +21,14 @@ contents:
       mode: "0755"
       uid: 1000
       gid: 1000
-    - url: ${SDK_BUNDLE_URL}
-      checksum: sha256:${SDK_BUNDLE_SHA256}
+    # The npm tarball expands under package/. Link it into Node's module search path.
+    - url: https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.316.tgz
+      checksum: sha512:98232bd2ab9ee64232f3426c949b9be96143076f8661119635e560499681a640705ebaf8c2744c9e71878ad900d81109e503f9c56c9ce981ffe9da3f79dc425a
       path: /opt/claude-sessions/
 paths:
+  - type: symlink
+    path: /opt/claude-sessions/node_modules/@anthropic-ai/claude-agent-sdk
+    source: ../../package
   - type: directory
     path: /home/agent/.local/bin
     uid: 1000
