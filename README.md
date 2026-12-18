@@ -1,3 +1,5 @@
+![dhio](assets/_dhio_logo_image.png)
+
 # dhio
 
 ## What is It?
