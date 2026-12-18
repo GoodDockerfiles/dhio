@@ -1,0 +1,10 @@
+name: team-python
+targets:
+  - destination: my-org/dhi-python
+    tag_definition_id: python/debian-13/3.14
+platforms: [linux/amd64, linux/arm64]
+contents:
+  packages: [curl]
+working-directory: /app
+environment:
+  GREETING: Hello from the team

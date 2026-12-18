@@ -10,157 +10,275 @@
 
 Get the current version of `dhio` from the [latest release page](https://github.com/GoodDockerfiles/dhio/releases/latest).
 
+
+To learn more about `dhio` you can start with a [bundled example](examples/README.md), [customize an image](#compose-and-extend-an-image), [build a package](#build-a-package) or [build a Sandbox Kit](#build-sandbox-kits).
+
 For more Docker Hardened Image internals read the [DHI Image Guide](DHI_IMAGES.md).
 
-## How to Build an Image
+## Build Your First Image
+
+Build Python 3.14 on Debian 13 and save it as a Docker archive.
 
 ```bash
-# Build the upstream Python 3.14 runtime for your host architecture and run it
-dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --output-tar python.tar --tag local/dhi-python:3.14
-docker load -i python.tar && docker run --rm local/dhi-python:3.14 python3 --version
-
-# Prefetch payloads and save a version 2 lockfile for offline replay
-dhio lock examples/docker-hardened-images/python/python-3.14-debian13.yaml -o python-3.14.lock.json
-dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --lockfile python-3.14.lock.json --offline --output-image-dir ./out
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --output-tar python.tar
 ```
 
-The [Python 3.14 examples](USAGE.md#51-build-python-314-on-debian-12-and-debian-13) compare the legacy Debian 12 OCI artifact with the Debian 13 packages.
+**You only need `dhio build`.** It resolves dependencies, verifies repository signatures and package hashes, and writes `python.tar`. You can skip the [optional checks](#optional-checks) and [lockfile](#save-and-reuse-a-build-plan-optional).
 
-The default cache now lives under `dhio` in your OS user cache directory. To reuse existing downloads, pass `--cache-dir` with your previous cache path. The CLI and Go package use the new name in local image metadata and lockfile tool identifiers. Local image digests can therefore change even with the same inputs.
+To import the output container image archive later, run `docker load -i python.tar`. The archive uses the recipe's image name and first tag unless you supply an explicit `--tag` flag. For other options see the examples below where the `--load` and `--push`  flags in `dhio build` are used.
 
-Keep a trusted lockfile, the populated cache, local definition and any context files together. Regenerate version 1 locks with `dhio lock`. For catalog-relative file sources, pass `--context-dir /path/to/catalog` on both commands. Use a new or empty layout directory. To replace an existing OCI layout and keep its backup, pass `--replace-layout`.
+See [Python 3.14 on Debian 12 and 13](USAGE.md#51-build-python-314-on-debian-12-and-debian-13) to compare the two DHI recipe formats.
 
-## How to Build a Package
+## Publish and Load
 
-The [Package Build Guide](DHI_PACKAGES.md) covers recipe fields, container execution, offline builds, Debian installation, OCI imports and lockfile replay.
+Choose where `dhio build` should send the image. Each example below builds directly from the YAML. You can skip the tarball.
 
-This example creates a Debian package and an OCI filesystem artifact for amd64 and arm64. It works offline without a daemon.
+### Load into a Local Runtime
+
+`--load` requires a tag and a running Docker, Podman or containerd service. It adds the image to the local store without starting a container.
 
 ```bash
-dhio package build examples/greeting-package.yaml --offline --output-dir ./greeting
-printf 'image: local/example\ncontents:\n  packages: [dhio-greeting]\n' > greeting-image.yaml
-dhio build greeting-image.yaml --package-dir ./greeting \
-  --debian-fallback=false --offline --output-image-dir ./greeting-image
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --load docker --tag local/dhi-python:3.14
 ```
 
-To compile the Claude Sandbox Kit's clipboard bridge independently, select a Linux worker explicitly.
+To check the result, run `docker run --rm local/dhi-python:3.14 python3 --version`. For Podman or containerd, change `--load docker` to `--load podman` or `--load containerd` in the build command.
+
+### Push to a registry
+
+Replace the example destination with a repository you can write to. dhio uses your configured Docker credentials.
 
 ```bash
-dhio package build examples/docker-hardened-images/claude/clipboard-bridge.yaml \
-  --runner docker --output-dir ./bridge
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --push registry.example.org/team/python:3.14
 ```
 
-The worker runs tests and cross-compiles inside a pinned container with networking disabled. No BuildKit frontend is involved. [Package build options](USAGE.md#package-builds) cover recipe fields, local installation, SBOMs and limitations. The [Claude walkthrough](SANDBOX_KITS.md#build-the-clipboard-bridge-from-source) shows how to replace the dependency on Docker's published Claude image.
+### Save an OCI image directory
 
-## Compose and Extend an Image
-
-The same inputs work on `inspect`, `resolve`, `lock` and `build`. A native fragment can carry files, packages and runtime settings. Order matters when combining it with a local `dhictl customization create` YAML file.
+Use `--output-image-dir` to keep multiple architectures together on disk. Give it a new or empty directory.
 
 ```bash
-cat > app.yaml <<'YAML'
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --output-image-dir ./python-image
+```
+
+### When do I need `--platform`?
+
+`--platform` is optional. Use it to change which Linux architectures dhio builds.
+
+| Output | Default |
+|---|---|
+| `--output-tar` alone | Your machine's CPU architecture, such as `linux/arm64` on Apple Silicon |
+| `--load` alone | The local runtime's platform |
+| `--push` or `--output-image-dir` | All platforms in the merged YAML, or `linux/amd64` if none are declared |
+
+The Python recipe declares both `linux/amd64` and `linux/arm64`. Add `--platform linux/amd64` to build only for x86-64 servers, even on an ARM Mac. See [platform selection](USAGE.md#choosing-a-platform) for other commands.
+
+## Compose and extend an image
+
+Use **`--mixin FILE`** to customize an image without editing the original DHI definition. The file uses the same YAML fields as the definition and only needs to describe your changes. For example, you can keep the Python recipe up to date with Docker's catalog and maintain your application in a separate file.
+
+### Add an application with `--mixin`
+
+The bundled [app.yaml](examples/docker-hardened-images/python/app.yaml) adds a Python script, sets an environment variable and replaces the image's default command so the script runs when the container starts.
+
+```yaml
 environment:
-  PYTHONUNBUFFERED: "1"
-work-dir: /app
+  GREETING: Hello from dhio
 paths:
   - type: file
     path: /app/main.py
-    content: 'print("Hello from dhio")'
+    content: |
+      import os
+      print(os.environ["GREETING"])
 cmd: [python3, /app/main.py]
-YAML
-
-dhio inspect examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin app.yaml --merged
-dhio inspect examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin-dhictl-customization changes.yaml \
-  --mixin app.yaml --platform linux/amd64 --expanded
-
-# Select an already published base instead of rebuilding its catalog definition.
-base=dhi.io/python:3.14-debian13
-dhio resolve --base-image "$base" --mixin app.yaml --platform linux/amd64 --plan > app.lock
-dhio build --base-image "$base" --mixin app.yaml --platform linux/amd64 \
-  --offline --lockfile app.lock --output-image-dir ./app-image
-dhio inspect --inventory --base-image "$base" --platform linux/amd64 \
-  --offline --lockfile app.lock > base-inventory.json
 ```
 
-A prebuilt base keeps its layer bytes, OS identity and unspecified runtime settings. The lock records the registry resolution and selected platform manifest. Keep the exact base reference when replaying. Inventory reports the observed OS, dpkg packages, recorded file owners, executables without owners and published Kit metadata when present. An inherited package with unknown origin stays `unknown`. The advisory field is a detection hint. It does not establish scanner database coverage.
-
-`resolve --plan` and `lock` assemble an image in temporary storage and discard it after validation. Allow the same disk space and processing time as a build. Neither command publishes or loads an image. Plain `resolve` is the faster option for checking package selection.
-
-Check each platform's `effects` for added, modified and removed paths, affected package owners, runtime settings and completed checks. The `advisories` section separates the OS and its compatibility identifiers from counts by package origin. For example, a DHI base can gain a Debian package while its inherited packages remain unattributed. For newly selected packages, `packages[].evidence` records the repository index and signing evidence.
-
-Package additions use the installed database as fixed constraints. For example, put `contents: {packages: [figlet]}` in a native fragment to add Debian figlet to the Python runtime. This requires a supported Debian 13 or Debian-based DHI 13 image with installed dpkg state. Upgrades, removals, account database changes, conflicting files and unmodeled maintainer effects require rebuilding from a definition. Supply additional repositories and trusted keys explicitly.
-
-## Publish and Load Image
+Build the application image from the two files.
 
 ```bash
-# Push both platforms and load just one into Docker.
-dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --mixin app.yaml --platform linux/amd64,linux/arm64 \
-  --push registry.example.org/team/app:v1 --load docker \
-  --load-platform linux/arm64 --tag local/app:v1
-
-# Load directly into a different local image store.
-dhio build --base-image "$base" --mixin app.yaml --load podman --tag local/app:v1
-dhio build --base-image "$base" --mixin app.yaml --load containerd \
-  --containerd-namespace default --tag local/app:v1
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --mixin examples/docker-hardened-images/python/app.yaml \
+  --output-tar app.tar
 ```
 
-Registry pushes use the configured credential helpers. Direct loads use local runtime sockets and never start a container. Each requested destination receives the same build result. A delivery failure returns a nonzero exit code and leaves earlier successful destinations intact.
+When the container starts, it prints `Hello from dhio`. To give the image its own name in Docker, add `--tag local/app:v1` to the build.
 
-## Publish and Retrieve SPDX Attestations
+### Reuse a `dhictl customization create` file
+
+Use **`--mixin-dhictl-customization FILE`** if you already have a customization written for Docker's `dhictl`. The bundled [changes.yaml](examples/docker-hardened-images/python/changes.yaml) adds `curl`, sets the working directory and supplies a team greeting.
+
+```yaml
+name: team-python
+targets:
+  - destination: my-org/dhi-python
+    tag_definition_id: python/debian-13/3.14
+platforms: [linux/amd64, linux/arm64]
+contents:
+  packages: [curl]
+working-directory: /app
+environment:
+  GREETING: Hello from the team
+```
+
+dhio translates `working-directory` to the DHI field `work-dir` locally. It ignores the remote `targets` and uses the image you specify on the command line. You can run this example as written without creating a Docker Hub organization or submitting anything to Docker's customization service.
 
 ```bash
-repo=registry.example.org/team/python
-dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml --platform linux/amd64,linux/arm64 \
-  --attest-sbom --push "$repo:v1" --sbom-path ./sboms
-
-# Resolve the current tag for one platform.
-dhio attestation sbom "$repo:v1" --platform linux/amd64 > current.spdx.json
-
-# Retrieve the exact subject even if the tag moves.
-digest=sha256:$(jq -r '.subject[0].digest.sha256' ./sboms/*linux-amd64.intoto.json)
-dhio attestation sbom "$repo@$digest" > retrieved.spdx.json
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --mixin-dhictl-customization examples/docker-hardened-images/python/changes.yaml \
+  --output-tar team-python.tar
 ```
 
-Ordinary DHI builds embed SPDX at `/opt/docker/sbom/.spdx.json`. Adding `--attest-sbom` enables package details and wraps each platform's SPDX document in an **unsigned** in-toto statement. The inventory comes from the builder's package and download records. It can miss software installed outside those records, including language dependencies.
+### Combine both files
 
-With `--push`, dhio publishes the statements as OCI referrers in the destination repository. With `--output-image-dir`, the layout keeps the runnable index under `latest` and includes the referrers separately. Use `--sbom-path` for standalone SPDX and statement files. Docker tarballs and runtime loads alone cannot carry these referrers. Scratch and additive Kit payloads retain their minimal filesystem.
-
-Tags default to Linux on the host architecture. Use `--platform` to select a platform from a tag or index digest. A digest alone is used directly as the subject. Use `--referrer-repo` when a separate repository holds the attestations. Add `--anonymous` to ignore Docker credentials, or `--referrer sha256:…` to select among multiple SPDX statements. Retrieval checks the content digests and subject bindings. It does not authenticate the publisher.
-
-For an official DHI image, use your existing Docker login.
+dhio applies mixins **from left to right**. Here `changes.yaml` sets `GREETING` last, so the script prints `Hello from the team`.
 
 ```bash
-dhio attestation sbom dhi.io/python:3.14-debian13 --platform linux/amd64 > python.spdx.json
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --mixin examples/docker-hardened-images/python/app.yaml \
+  --mixin-dhictl-customization examples/docker-hardened-images/python/changes.yaml \
+  --output-tar team-app.tar
 ```
 
-`dhio` checks the image repository first. If it lacks the requested SBOM or denies access to referrers, `dhio` tries Docker Scout with the same platform digest. An explicit `--referrer-repo` disables that fallback.
+Swap the two mixin lines and the script prints `Hello from dhio`. Both orders keep `curl` and `/app/main.py`. Package and file lists are appended. Environment variables merge by name. A later `cmd` or `entrypoint` replaces the entire command list.
+
+### Apply a mixin to a prebuilt image
+
+Use `--base-image` to start with a published Python image. dhio keeps its existing layers, OS identity and runtime settings except where the mixin changes them.
+
+```bash
+dhio build --base-image dhi.io/python:3.14-debian13 \
+  --mixin examples/docker-hardened-images/python/app.yaml \
+  --output-tar prebuilt-app.tar
+```
+
+Adding packages to a prebuilt image requires a supported Debian 13 base with a dpkg database. For upgrades, removals or account changes, start from the DHI definition. See [prebuilt image restrictions](USAGE.md#composing-and-auditing-inputs).
+
+## Build a package
+
+Use `dhio package build` when you want to reuse the same software in several images. The [greeting recipe](examples/greeting-package.yaml) packages a text file for AMD64 and ARM64. It needs no network or container runtime. Choose a new output directory.
+
+```bash
+dhio package build examples/greeting-package.yaml --output-dir ./greeting
+```
+
+The directory contains Debian packages and an OCI filesystem artifact. To install the Debian package into the Python image, use `--package-dir` to tell dhio where to find it and `--package-append` to request it by name.
+
+```bash
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --package-dir ./greeting --package-append dhio-greeting \
+  --output-tar greeting.tar
+```
+
+The image now contains `/usr/share/dhio/greeting.txt`. You can also list `dhio-greeting` in the image YAML under `contents.packages` and omit `--package-append`.
+
+Recipes that compile software run their build commands in a Docker or Podman container. See the [Package Build Guide](DHI_PACKAGES.md) and the [Claude clipboard bridge example](SANDBOX_KITS.md#build-the-clipboard-bridge-from-source).
 
 ## Build Sandbox Kits
 
+Pass a Sandbox Kit v3 descriptor with `--kit`. Use `--output-image-dir`, `--push` or `--load containerd` to preserve the Kit metadata. Docker tarballs lose the annotations the sandbox runtime needs.
+
+### Build a workload
+
+The [Hello workload](examples/sandbox-kit-spec/hello/) uses its companion Dockerfile to select a DHI template and set the greeting. dhio reads the supported instructions directly. The first build needs access to the template image.
+
 ```bash
-examples=examples/sandbox-kit-spec
-dhio build --kit "$examples/shared-cache/shared-cache.yaml" \
-  --platform linux/amd64,linux/arm64 --output-image-dir ./shared-cache
-dhio build --kit "$examples/motd/motd.yaml" --kit-arg greeting=there \
-  --output-image-dir ./motd
-dhio build --kit "$examples/hello/hello.yaml" --kit-arg greeting=there \
-  --platform linux/amd64 --output-image-dir ./hello
+dhio build --kit examples/sandbox-kit-spec/hello/hello.yaml \
+  --output-image-dir ./hello
 ```
 
-Use `dhio build image.yaml --kit workload.yaml` or `dhio build --base-image REF --mixin content.yaml --kit workload.yaml` for native content. A declaration-only mixin needs only `--kit`. A set resolves published members and checks dependencies, collisions and configuration before composition. Kits use `--output-image-dir`, `--push` or `--load containerd` to preserve manifest annotations. The layout names its inner index `latest`.
+For a larger workload, try [Claude on a prebuilt template](USAGE.md#59-build-the-standalone-claude-sandbox-kit) or [Claude from its DHI image and Kit definitions](SANDBOX_KITS.md#6-build-the-catalog-kit-with-dhio).
 
-To see what the Kit contains, extract the staged files to a new directory.
+### Build a mixin Kit
+
+A Sandbox Kit mixin is a separate image that the sandbox runtime can combine with a workload. Build it with `--kit`. The [Shared Cache Kit](examples/sandbox-kit-spec/shared-cache/shared-cache.yaml) lets sandboxes share a pip cache.
 
 ```bash
-dhio inspect --image-dir ./hello --platform linux/amd64 --extract-kit ./hello-files
+dhio build --kit examples/sandbox-kit-spec/shared-cache/shared-cache.yaml \
+  --output-image-dir ./shared-cache
+```
+
+The [MOTD Kit](examples/sandbox-kit-spec/motd/motd.yaml) adds `/etc/motd`. Here the optional `--kit-arg` changes its message from `hello world` to `hello there`.
+
+```bash
+dhio build --kit examples/sandbox-kit-spec/motd/motd.yaml \
+  --kit-arg greeting=there --output-image-dir ./motd
+```
+
+These three examples default to `linux/amd64`. Add `--platform linux/amd64,linux/arm64` to build both architectures. For changes applied at build time, see [`--mixin`](#compose-and-extend-an-image).
+
+### Read a published Kit's declarations
+
+Use `inspect --extract-kit` to copy the declarations into a new directory without rebuilding the Kit.
+
+```bash
 dhio inspect --base-image docker.io/sbx/claude:latest --extract-kit ./claude-files
 ```
 
-Every Kit carries its expanded `kit.yaml`. A native DHI recipe or Dockerfile also supplies `kit.dockerfile`. The [catalog Claude walkthrough](SANDBOX_KITS.md#6-build-the-catalog-kit-with-dhio) shows how to use `--build-replacements` for stages that would otherwise need shell commands. Kit build arguments can read matching native DHI variables such as `VERSION`.
+`kit.yaml` contains the expanded descriptor. When a build recipe is present, `kit.dockerfile` contains that recipe, which can be DHI YAML or Dockerfile instructions. See [inspecting local and published Kits](USAGE.md#kit-files-in-the-image).
 
-Sets containing only mixins remain usable as mixins in another set. Member arguments with environment destinations need concrete values or defaults. Conflicting exports fail. Grouped capability choices remain available to the runtime. When a workload declares a command, dhio checks that its executable is reachable by the image user, including through links and `PATH`. This check never starts the process.
+## Publish and retrieve SPDX attestations
 
-No BuildKit frontend or sibling checkout is needed to compile or run `dhio`. The [bundled examples](examples/README.md) include both the [standalone Claude Kit](USAGE.md#59-build-the-standalone-claude-sandbox-kit) and the [DHI catalog pair](SANDBOX_KITS.md#6-build-the-catalog-kit-with-dhio).
+### Download an existing SBOM
 
-For independent conformance testing, build upstream `cmd/kit-tck` in its own checkout and run `KIT_TCK=/path/to/kit-tck scripts/verify-kits.sh` here. Set `KIT_EXAMPLES` to override the examples directory. Set `CHECK_HELLO=1` to include the DHI workload, optionally with `HELLO_LOCK` and `DHIO_CACHE` for offline replay.
+To save the software bill of materials (SBOM) for an official DHI image, use your existing Docker login. This reads the published SPDX document without downloading image layers.
 
-See the [CLI Usage Guide](USAGE.md) for merge rules, supported recipes and runtime endpoints.
+```bash
+dhio attestation sbom dhi.io/python:3.14-debian13 > python.spdx.json
+```
+
+For a tag, dhio selects Linux on your machine's architecture. It checks the image repository first and tries Docker Scout if the DHI repository lacks the SBOM or denies access to referrers.
+
+### Publish an SBOM with your image
+
+Add `--attest-sbom` to a registry push to publish an **unsigned** in-toto statement for each platform. Replace the example repository with your own.
+
+```bash
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --push registry.example.org/team/python:3.14 --attest-sbom
+```
+
+The SBOM covers packages and downloads recorded by dhio. It can miss language dependencies. See the [SBOM guide](USAGE.md#retrieve-a-published-sbom) for local copies, digest lookups and verification limits.
+
+## Optional checks
+
+`dhio build` merges the YAML and resolves dependencies itself. Run these checks only when you want to see the inputs or investigate a problem.
+
+**Preview the merged YAML.** `inspect --merged` reads local files without fetching packages. Look for the `GREETING` variable and the new startup command.
+
+```bash
+dhio inspect examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --mixin examples/docker-hardened-images/python/app.yaml --merged
+```
+
+**Check package versions.** `resolve` reads repository indexes and lists the packages it would select for the first platform in the definition. This example shows which repository supplies `curl`.
+
+```bash
+dhio resolve examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --package-append curl
+```
+
+**Check an existing image.** `inspect --inventory` downloads the image if needed and reports its OS, installed packages, file owners and Kit metadata as JSON.
+
+```bash
+dhio inspect --base-image dhi.io/python:3.14-debian13 --inventory
+```
+
+## Save and reuse a build plan (optional)
+
+An ordinary build needs no lockfile. To reuse the same package versions and image digests later, add `--write-lockfile` when you build.
+
+```bash
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --write-lockfile python.lock.json --output-tar original.tar
+```
+
+On a later build, `--lockfile` reads the saved plan. Use the same input files and a platform recorded in the plan.
+
+```bash
+dhio build examples/docker-hardened-images/python/python-3.14-debian13.yaml \
+  --lockfile python.lock.json --output-tar replay.tar
+```
+
+To prevent downloads, add `--offline` to the second command and keep the populated cache. See [lockfiles and offline builds](USAGE.md#33-dhio-lock) for preparing a plan without keeping an image.

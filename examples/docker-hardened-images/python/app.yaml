@@ -1,0 +1,9 @@
+environment:
+  GREETING: Hello from dhio
+paths:
+  - type: file
+    path: /app/main.py
+    content: |
+      import os
+      print(os.environ["GREETING"])
+cmd: [python3, /app/main.py]
