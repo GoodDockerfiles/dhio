@@ -6,7 +6,9 @@
 
 `dhio` is like the [`apko`](https://github.com/chainguard-dev/apko) container image builder and the [`melange`](https://github.com/chainguard-dev/melange) APK package builder combined into one. It can also build [Docker Sandbox Kits](https://docs.docker.com/sandboxes/kits/author/).
 
-`dhio` takes its name from `apko`, replacing `apk` with `dhi` for Docker Hardened Images. It builds Debian 12 and Debian 13 [DHI Catalog](https://github.com/docker-hardened-images/catalog) definitions into OCI images as a standalone CLI, without BuildKit, a daemon or root. 
+`dhio` takes its name from `apko`, replacing `apk` with `dhi` for Docker Hardened Images. It builds Debian 12 and Debian 13 [DHI Catalog](https://github.com/docker-hardened-images/catalog) definitions into OCI images as a standalone CLI, without BuildKit, a daemon or root.
+
+Use the [`dhio` IX Labs playground](https://labs.iximiuz.com/playgrounds/dhio-demo-9b13879b) to try it without installing it locally. 
 
 Get the current version of `dhio` from the [latest release page](https://github.com/GoodDockerfiles/dhio/releases/latest).
 
